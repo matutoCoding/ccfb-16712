@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf-8"><title>WebGPU 自测</title></head>
+  <body>
+    <pre id="result">PENDING</pre>
+    <canvas id="c" width="64" height="64"></canvas>
+    <script type="module">
+      const out = document.getElementById('result');
+      const write = (obj) => { out.textContent = JSON.stringify(obj, null, 2); };
+      try {
+        const { GpuEngine } = await import('/src/webgpu/GpuEngine.ts');
+        const { analyzeProject } = await import('/src/cpu/analyzer.ts');
+        const { seedOfficeProject, seedMallProject } = await import('/src/core/seed.ts');
+        const { fresnelReflectance } = await import('/src/core/fresnel.ts');
+
+        const canvas = document.getElementById('c');
+        const engine = await GpuEngine.create(canvas);
+
+        // 1) 菲涅尔精度校验(硬指标)
+        const check = await engine.verifyFresnel(1.52);
+
+        // 2) 两个种子项目的 GPU vs CPU 全量对比
+        const compare = [];
+        for (const proj of [seedOfficeProject(), seedMallProject()]) {
+          engine.syncScene(proj);
+          const gpu = await engine.runAnalysis();
+          const cpu = analyzeProject(proj);
+          const cpuMap = new Map(cpu.map((r) => [r.panelId, r]));
+          let maxR = 0, maxScore = 0, contentMismatch = 0, levelMismatch = 0;
+          for (const g of gpu) {
+            const c = cpuMap.get(g.panelId);
+            if (!c) continue;
+            maxR = Math.max(maxR, Math.abs(g.effectiveR - c.effectiveR));
+            maxScore = Math.max(maxScore, Math.abs(g.riskScore - c.riskScore));
+            if (g.content !== c.content) contentMismatch++;
+            if (g.riskLevel !== c.riskLevel) levelMismatch++;
+          }
+          const contents = {};
+          for (const r of gpu) contents[r.content] = (contents[r.content] ?? 0) + 1;
+          compare.push({
+            project: proj.meta.name,
+            panels: gpu.length,
+            maxReflectanceDelta: maxR,
+            maxRiskScoreDelta: maxScore,
+            contentMismatch,
+            levelMismatch,
+            contents,
+            seeThrough: gpu.filter((r) => r.seeThrough).length,
+          });
+        }
+
+        // 3) 掠射角行为
+        const grazing = check.samples.find((s) => s.angleDeg === 89);
+        const normal = check.samples.find((s) => s.angleDeg === 0);
+
+        write({
+          ok: true,
+          engine: 'webgpu',
+          fresnel: {
+            maxError: check.maxError,
+            passed1pct: check.passed,
+            normalAngle: { cpu: normal.cpu, gpu: normal.gpu },
+            grazing89: { cpu: grazing.cpu, gpu: grazing.gpu },
+            grazing89ApproachesOne: grazing.gpu > 0.85,
+          },
+          projects: compare,
+        });
+      } catch (e) {
+        write({ ok: false, error: String(e && e.stack || e) });
+      }
+    </script>
+  </body>
+</html>

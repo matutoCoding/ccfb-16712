@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf"><title>渲染出图验证(离屏)</title></head>
+  <body><pre id="result">PENDING</pre><canvas id="c" width="64" height="64"></canvas>
+  <script type="module">
+    const out = document.getElementById('result');
+    try {
+      const { GpuEngine } = await import('/src/webgpu/GpuEngine.ts');
+      const { SceneRenderer } = await import('/src/webgpu/SceneRenderer.ts');
+      const { OrbitCamera } = await import('/src/webgpu/camera.ts');
+      const { seedOfficeProject } = await import('/src/core/seed.ts');
+
+      const engine = await GpuEngine.create(document.getElementById('c'));
+      const proj = seedOfficeProject();
+      engine.syncScene(proj);
+      await engine.runAnalysis();
+      const camera = new OrbitCamera();
+      camera.aspect = 1;
+      camera.target = [0, 18, 0];
+      camera.distance = 120;
+      const renderer = new SceneRenderer(engine, camera);
+      renderer.syncInstances(proj);
+
+      const S = 512;
+      const samples = [[256, 256], [200, 300], [300, 200], [120, 380], [400, 380]];
+      const report = { modes: {} };
+      for (const mode of ['risk', 'reflection', 'glass', 'content']) {
+        renderer.mode = mode;
+        const pts = [];
+        for (const [x, y] of samples) {
+          pts.push(await renderer.captureOffscreen(camera.viewProj(), camera.position(), x, y, S, S));
+        }
+        report.modes[mode] = pts.map((p) => p.map((v) => Number(v.toFixed(3))));
+      }
+      // 任一采样点出现明显非背景色(背景约 [0.09,0.12,0.16])即说明场景几何被绘制
+      const lit = Object.values(report.modes).flat().filter((p) => p[3] > 0.5 && (p[0] > 0.2 || p[1] > 0.25)).length;
+      report.litSamples = lit;
+      report.ok = lit > 4;
+      out.textContent = JSON.stringify(report, null, 2);
+    } catch (e) {
+      out.textContent = 'ERROR: ' + (e?.stack || e);
+    }
+  </script></body>
+</html>

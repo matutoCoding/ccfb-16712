@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf"><title>compute 链路探针</title></head>
+  <body><pre id="result">PENDING</pre><script type="module">
+    const out = document.getElementById('result');
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice();
+      const info = { adapter: adapter.info || {}, maxStorage: adapter.limits.maxStorageBufferBindingSize, minStorage: adapter.limits.minStorageBufferOffsetAlignment };
+
+      // 最小 compute: 每个 invocation 写自己的 id
+      const mod = device.createShaderModule({ code: `
+        @group(0) @binding(0) var<storage, read_write> buf: array<f32>;
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) gid: vec3u) {
+          if (gid.x < 420u) { buf[gid.x] = f32(gid.x) + 0.5; }
+        }` });
+      const pipe = device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'main' } });
+      const N = 420;
+      const size = N * 16 * 4; // 与真实 PanelResult 同尺寸
+      const buf = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+      const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: buf } }] });
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass();
+      pass.setPipeline(pipe); pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(Math.ceil(N / 64));
+      pass.end();
+      enc.copyBufferToBuffer(buf, 0, read, 0, size);
+      device.queue.submit([enc.finish()]);
+      await read.mapAsync(GPUMapMode.READ);
+      const data = new Float32Array(read.getMappedRange().slice(0));
+      read.unmap();
+      info.first8 = Array.from(data.slice(0, 8));
+      info.stride64 = Array.from(data.slice(64, 72)); // 第二个 workgroup 起点(每元素16f32=64B, 即 index 4)
+      info.nonzero = Array.from(data).filter((x) => x !== 0).length;
+      info.expectedNonzero = N;
+      out.textContent = JSON.stringify(info, null, 2);
+    } catch (e) {
+      out.textContent = 'ERROR: ' + (e?.stack || e);
+    }
+  </script></body>
+</html>

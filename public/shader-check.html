@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf"><title>着色器编译诊断</title></head>
+  <body><pre id="result">PENDING</pre><script type="module">
+    const out = document.getElementById('result');
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice();
+      const errors = [];
+      device.pushErrorScope('validation');
+
+      const { REFLECTION_COMPUTE_WGSL } = await import('/src/webgpu/shaders/reflection.compute.wgsl.ts');
+      const mod = device.createShaderModule({ code: REFLECTION_COMPUTE_WGSL });
+      const compInfo = await mod.getCompilationInfo();
+      const compMessages = compInfo.messages.map((m) => ({ type: m.type, line: m.linePos, msg: m.message }));
+
+      let pipeError = null;
+      try {
+        device.createComputePipeline({ layout: 'auto', compute: { module: mod, entryPoint: 'main' } });
+      } catch (e) { pipeError = String(e); }
+      const scopeVal = await device.popErrorScope();
+
+      // 单独编译渲染相关模块
+      const { PANEL_WGSL, OPAQUE_WGSL, WATER_WGSL } = await import('/src/webgpu/shaders/render.wgsl.ts');
+      const renderErrs = [];
+      for (const [name, code] of [['PANEL', PANEL_WGSL], ['OPAQUE', OPAQUE_WGSL], ['WATER', WATER_WGSL]]) {
+        const m = device.createShaderModule({ code });
+        const info2 = await m.getCompilationInfo();
+        if (info2.messages.length) renderErrs.push({ name, msgs: info2.messages.map((x) => `${x.type}: ${x.message}`) });
+      }
+
+      out.textContent = JSON.stringify({
+        computeCompilation: compMessages,
+        pipelineCreateError: pipeError,
+        scopeValidationError: scopeVal ? scopeVal.message : null,
+        renderErrs,
+        wgslLength: REFLECTION_COMPUTE_WGSL.length,
+      }, null, 2);
+    } catch (e) {
+      out.textContent = 'ERROR: ' + (e?.stack || e);
+    }
+  </script></body>
+</html>

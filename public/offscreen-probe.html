@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf"><title>离屏纹理渲染验证</title></head>
+  <body><pre id="result">PENDING</pre><script type="module">
+    const out = document.getElementById('result');
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      const device = await adapter.requestDevice();
+      const fmt = navigator.gpu.getPreferredCanvasFormat();
+
+      // 离屏纹理(headless 下 canvas 纹理不可回读, 用自建纹理验证绘制)
+      const W = 512, H = 512;
+      const colorTex = device.createTexture({
+        size: [W, H], format: fmt,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      const depthTex = device.createTexture({
+        size: [W, H], format: 'depth24plus',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+
+      // 最简单的三角形 pipeline, 输出固定绿色
+      const mod = device.createShaderModule({ code: `
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+          var p = array<vec2f,3>(vec2f(0.0,0.8), vec2f(-0.8,-0.6), vec2f(0.8,-0.6));
+          return vec4f(p[i], 0.0, 1.0);
+        }
+        @fragment fn fs() -> @location(0) vec4f { return vec4f(0.1, 0.9, 0.2, 1.0); }` });
+      const pipe = device.createRenderPipeline({
+        layout: 'auto',
+        vertex: { module: mod, entryPoint: 'vs' },
+        fragment: { module: mod, entryPoint: 'fs', targets: [{ format: fmt }] },
+        primitive: { topology: 'triangle-list' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: colorTex.createView(), clearValue: { r: 0.09, g: 0.12, b: 0.16, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depthTex.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      });
+      pass.setPipeline(pipe);
+      pass.draw(3);
+      pass.end();
+      const bpr = 512 * 4;
+      const buf = device.createBuffer({ size: bpr * H, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      enc.copyTextureToBuffer({ texture: colorTex }, { buffer: buf, bytesPerRow: bpr, rowsPerImage: H }, { width: W, height: H });
+      device.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      const data = new Uint8Array(buf.getMappedRange().slice(0));
+      buf.unmap();
+      const at = (x, y) => [data[y * bpr + x * 4 + 2], data[y * bpr + x * 4 + 1], data[y * bpr + x * 4], data[y * bpr + x * 4 + 3]]; // BGRA->RGBA
+      // 三角形中心(应绿) 与 顶角外背景(应深蓝清屏色)
+      const triCenter = at(256, 320);
+      const background = at(40, 40);
+      out.textContent = JSON.stringify({
+        format: fmt,
+        triangleCenterRGBA: triCenter,
+        backgroundRGBA: background,
+        triangleIsGreen: triCenter[1] > 200 && triCenter[3] === 255,
+        backgroundIsClear: background[2] > 30 && background[2] < 60,
+      }, null, 2);
+    } catch (e) {
+      out.textContent = 'ERROR: ' + (e?.stack || e);
+    }
+  </script></body>
+</html>
